@@ -1,17 +1,35 @@
 from math import exp, isfinite
 
+from .labels import canonical_labels
 from .seats import active, bounded, capacity, effective_minute, find_screening
 
 
 def affinity(genre_list, history, minute, horizon):
+    """Preference score from raw genre label lists (normalized for comparison)."""
+    return affinity_for_keys(canonical_labels(genre_list), history, minute, horizon)
+
+
+def affinity_for_keys(gears, history, minute, horizon):
     recent = [item for item in history if 0 <= minute - item["minute"] <= horizon]
-    if not recent:
+    if not recent or not gears:
         return 0.0
-    gears = set(genre_list)
-    # A recent single strongly overlapping film earns higher affinity than a
-    # distant viewing. Additional viewings do not drown out the waitlist clock.
-    return max(exp(-(minute - item["minute"]) / horizon) * len(gears.intersection(item["genres"])) /
-               len(gears.union(item["genres"])) for item in recent if gears or item["genres"])
+    # Equivalent spellings (full-width/half-width, case) share one key so the
+    # preference signal is identical for records that differ only in labels.
+    best = 0.0
+    for item in recent:
+        item_gears = canonical_labels(item.get("genres"))
+        if not item_gears:
+            continue
+        overlap = len(gears & item_gears)
+        if overlap == 0:
+            continue
+        # A recent single strongly overlapping film earns higher affinity than a
+        # distant viewing. Additional viewings do not drown out the waitlist clock.
+        jaccard = overlap / len(gears | item_gears)
+        strength = exp(-(minute - item["minute"]) / horizon) * jaccard
+        if strength > best:
+            best = strength
+    return best
 
 
 def effective_weights(policy):
@@ -45,16 +63,25 @@ def evaluate(query, records, policy, context):
     if minute >= screening["start"]:
         return {"items": [], "available": 0, "accessible_available": 0, "reason": "screening_started"}
     occupied = {(row["member"], row["film"]) for row in hold_list}
+    screening_gears = canonical_labels(screening.get("genres"))
     candidates = []
     for row in records:
         if row.get("kind") != "waiting" or not _valid(row, screening, occupied, minute, total, accessible):
             continue
         wait = minute - row["joined"]
-        preference = affinity(screening["genres"], row["history"], minute, horizon)
+        preference = affinity_for_keys(screening_gears, row["history"], minute, horizon)
         rating = wait_weight * min(wait / 120, 1) + affinity_weight * preference
+        # Ordering is total and deterministic: score desc, earlier join first,
+        # then record id. Label equivalence is folded into the score above, so
+        # spelling variants can no longer perturb the order.
         candidates.append(((-rating, row["joined"], row["id"]), {
             "id": row["id"], "waited_minute": wait, "seats": row["size"],
             "accessible_seats": row["access"], "score": round(rating, 4),
         }))
-    return {"items": [row for _, row in sorted(candidates)], "available": total,
+    ordered = sorted(candidates)
+    items = []
+    for rank, (_, payload) in enumerate(ordered, start=1):
+        payload["rank"] = rank
+        items.append(payload)
+    return {"items": items, "available": total,
             "accessible_available": accessible, "reason": None}

@@ -14,9 +14,18 @@ python3 -m app --actor demo-viewer --role viewer search examples/query.json
 python3 -m app --actor demo-viewer --role viewer search examples/dirty-query.json
 python3 -m app operate examples/operation.json --key sample-operation
 python3 -m unittest
+python3 benchmarks/query_replay.py
 ```
 
 正常样例首条结果为 `WT-Q01`。异常样例结果为空或需澄清。
+
+## 类型写法等价与候补顺序
+
+片目资料和观看记录中的类型标签可能写成全角或半角、大小写也不统一（如 `Sci-Fi` / `SCI-FI` / `sci-fi` / `ＳＣＩ－ＦＩ`）。系统在排序匹配时对标签做 NFKC 归一与 `casefold`，资料员确认的等价写法产生相同的偏好分，候补顺序只由评分、入队时间和记录 id 决定：评分相同则较早入队者在前，再相同按 id 稳定排序。
+
+`search` 返回的 `items` 就是每场的候补顺序，每项含从 1 开始的 `rank`，可经 CLI 或 `POST /v1/search` 回读。归一化不触碰存储：事件原文（含原始标签写法）保存在 `documents` 与发布快照 `release_documents` 中，可按原样查回。发布在单个 SQLite 事务内完成文档、索引与 `live` 指针切换；切换失败整体回滚，线上仍保留上一版 generation 的结果。
+
+`benchmarks/query_replay.py` 以 5000 条记录、200 次查询回放校验延迟，要求 p95 ≤ 120 毫秒。
 
 ## 业务流程
 
